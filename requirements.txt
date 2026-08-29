@@ -1,0 +1,6 @@
+requests
+beautifulsoup4
+openai-agents
+python-dotenv
+psycopg2-binary
+mcp
