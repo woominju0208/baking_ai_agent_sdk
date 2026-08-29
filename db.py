@@ -107,32 +107,19 @@ def _expand_synonyms(term: str) -> list[str]:
     return list(variants)
 
 
-def search_products(conn: psycopg2.extensions.connection, query: str, limit: int = 5) -> list[dict]:
+def search_products(conn: psycopg2.extensions.connection, query: str, limit: int = 8) -> list[dict]:
     """상품명 LIKE 검색 후 단가(단가 없는 상품은 후순위) -> 가격 순으로 정렬해 반환한다.
 
     품절 상품은 결과에서 아예 제외한다 — 대신 다음으로 단가가 낮은 재고 있는 상품이
     자연스럽게 그 자리를 채운다.
 
-    베이킹에서는 가염 재료(버터 등)가 명시적으로 요청되지 않는 한 기본적으로 배제한다.
-    상품명 태그 관례상 "(가염)"이 붙지 않은 상품은 사실상 무염이므로, "무염"을 요구하는 대신
-    "가염"이 명시된 상품만 걸러내는 방식이 더 정확하다.
+    가염/무염, 펄솔트(토핑용 소금) 같은 특수 용도 구분은 여기서 필터링하지 않는다 —
+    후보 상품명을 그대로 반환하니, 레시피 맥락에 맞는 걸 고르는 판단은 에이전트(SDK)가 한다.
     """
-    wants_salted = "가염" in query or "유염" in query
-    # "가염버터"처럼 붙여 쓰면 상품명("...버터250g(가염)")과 연속된 문자열이 아니어서
-    # LIKE 매칭이 실패하므로, 명시적으로 요청된 경우 소금 키워드는 떼고 핵심어로만 검색한다.
-    search_term = query.replace("가염", "").replace("유염", "").strip() if wants_salted else query
-    search_term = search_term or query
-
-    search_terms = _expand_synonyms(search_term)
+    search_terms = _expand_synonyms(query)
     like_clause = " OR ".join(["name LIKE %s"] * len(search_terms))
     sql = f"SELECT name, price, unit_price, unit_type, url, category FROM products WHERE ({like_clause}) AND sold_out = FALSE"
     params: list = [f"%{t}%" for t in search_terms]
-
-    if not wants_salted:
-        # psycopg2는 %s 자리표시자를 쓰므로 리터럴 '%가염%'을 SQL 문자열에 직접 박으면 안 되고
-        # 반드시 파라미터로 바인딩해야 한다 (직접 박으면 '%' 문자가 포맷 문자로 오인돼 깨진다).
-        sql += " AND name NOT LIKE %s AND name NOT LIKE %s"
-        params.extend(["%가염%", "%유염%"])
 
     sql += " ORDER BY (unit_price IS NULL) ASC, unit_price ASC, price ASC LIMIT %s"
     params.append(limit)
