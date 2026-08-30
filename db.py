@@ -92,39 +92,43 @@ def upsert_product(
         )
 
 
-# 상품명 표기가 사용자가 흔히 쓰는 재료 표현과 다른 경우가 있어(예: "아몬드가루" <-> 실제 상품명 "아몬드분말"),
-# LIKE 매칭이 빗나가지 않도록 자주 섞여 쓰이는 표기를 함께 검색한다.
-_SYNONYM_PAIRS = [("가루", "분말"), ("생크림", "휘핑크림")]
+def search_products(conn: psycopg2.extensions.connection, queries: list[str], limit: int = 8) -> list[dict]:
+    """queries를 순서대로 하나씩 LIKE 매칭해서, 앞쪽 검색어의 매칭 결과부터(각 검색어 안에서는
+    단가 낮은 순으로) 채워 최대 limit개를 반환한다.
 
+    품절 상품은 제외한다.
 
-def _expand_synonyms(term: str) -> list[str]:
-    variants = {term}
-    for a, b in _SYNONYM_PAIRS:
-        if a in term:
-            variants.add(term.replace(a, b))
-        if b in term:
-            variants.add(term.replace(b, a))
-    return list(variants)
+    이 함수는 주어진 문자열들을 그대로 LIKE 매칭만 한다 — 어떤 단어가 동의어인지, 복합어를
+    어떻게 쪼갤지 같은 판단은 전혀 하지 않는다. 그 판단(예: "코팅용 화이트초콜릿"을
+    ["코팅용 화이트초콜릿", "화이트초콜릿", "초콜릿"]로 쪼개는 것과 그 순서)은 호출하는 쪽
+    (에이전트)이 queries 리스트를 채울 때 이미 끝내서 넘겨준다 (agent.py의 search_ingredient
+    지시문 참고) — 그 지시문은 구체적인 표현을 앞에, 넓은 카테고리 단어를 맨 뒤에 두라고 한다.
 
-
-def search_products(conn: psycopg2.extensions.connection, query: str, limit: int = 8) -> list[dict]:
-    """상품명 LIKE 검색 후 단가(단가 없는 상품은 후순위) -> 가격 순으로 정렬해 반환한다.
-
-    품절 상품은 결과에서 아예 제외한다 — 대신 다음으로 단가가 낮은 재고 있는 상품이
-    자연스럽게 그 자리를 채운다.
-
-    가염/무염, 펄솔트(토핑용 소금) 같은 특수 용도 구분은 여기서 필터링하지 않는다 —
-    후보 상품명을 그대로 반환하니, 레시피 맥락에 맞는 걸 고르는 판단은 에이전트(SDK)가 한다.
+    검색어를 전부 OR로 한 번에 묶어서 단가순 정렬하면, "치즈"처럼 넓은 범용어가 끌어온 무관한
+    저가 상품들이 "마스카포네" 같은 구체적인 검색어의 진짜 관련 상품을 단가 경쟁에서 밀어내고
+    limit 밖으로 몰아내는 문제가 있었다. 검색어 순서대로 단계적으로 채우면, 구체적인 검색어의
+    관련 상품이 넓은 검색어의 무관한 상품보다 항상 먼저 담긴다.
     """
-    search_terms = _expand_synonyms(query)
-    like_clause = " OR ".join(["name LIKE %s"] * len(search_terms))
-    sql = f"SELECT name, price, unit_price, unit_type, url, category FROM products WHERE ({like_clause}) AND sold_out = FALSE"
-    params: list = [f"%{t}%" for t in search_terms]
+    results: list[dict] = []
+    seen: set[str] = set()
 
-    sql += " ORDER BY (unit_price IS NULL) ASC, unit_price ASC, price ASC LIMIT %s"
-    params.append(limit)
+    for term in queries:
+        if len(results) >= limit:
+            break
+        sql = (
+            "SELECT name, price, unit_price, unit_type, url, category FROM products "
+            "WHERE name LIKE %s AND sold_out = FALSE "
+            "ORDER BY (unit_price IS NULL) ASC, unit_price ASC, price ASC"
+        )
+        with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+            cur.execute(sql, [f"%{term}%"])
+            rows = cur.fetchall()
+        for row in rows:
+            if row["name"] in seen:
+                continue
+            seen.add(row["name"])
+            results.append(dict(row))
+            if len(results) >= limit:
+                break
 
-    with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
-        cur.execute(sql, params)
-        rows = cur.fetchall()
-    return [dict(row) for row in rows]
+    return results
