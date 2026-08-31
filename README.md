@@ -2,6 +2,34 @@
 
 디저트 이름만 입력하면 실제 레시피를 찾아 재료를 파악하고, [베이킹스쿨](https://www.bakingschool.co.kr)에서 가성비 좋은(단위 용량당 가장 저렴한) 상품을 찾아 링크와 함께 추천해주는 CLI 도구. AI 에이전트 SDK([openai-agents](https://openai.github.io/openai-agents-python/ko/))를 처음 다뤄보는 학습 목적 포트폴리오 프로젝트.
 
+```mermaid
+flowchart TB
+    subgraph OFFLINE["오프라인 인덱싱 · 배치 (사전 실행, robots.txt 60s crawl-delay 준수)"]
+        BS["bakingschool.co.kr<br/>재료 카테고리 11종"]
+        IDX["indexer.py<br/>크롤링 · 용량/단가 파싱"]
+        DB[("Supabase PostgreSQL<br/>products 테이블")]
+        BS --> IDX --> DB
+    end
+
+    subgraph RUNTIME["실시간 실행 · python agent.py '마들렌'"]
+        USER(["사용자: 디저트 이름"])
+        AGENT{{"OpenAI Agents SDK<br/>BakingIngredientAdvisor"}}
+        MCP["youtube_mcp_server.py<br/>(MCP, stdio)"]
+        YT[["YouTube Data API v3<br/>지정 채널 3곳 우선 검색"]]
+        WEB[["WebSearchTool<br/>(호스티드 웹 검색, 폴백)"]]
+        TOOL["search_ingredient 툴"]
+        OUT(["재료 · 추천상품 · 가격 · 링크 표"])
+
+        USER --> AGENT
+        AGENT -- "1) 레시피 조회" --> MCP --> YT
+        AGENT -. "실패 시 폴백" .-> WEB
+        AGENT -- "2) 재료마다 DB 조회" --> TOOL
+        AGENT --> OUT
+    end
+
+    TOOL -- "조회 전용" --> DB
+```
+
 ## 아키텍처
 
 상품 수집(크롤링)과 조회(에이전트 응답)를 분리한 2단계 구조. 베이킹스쿨 `robots.txt`의 `Crawl-delay: 60`(요청 간 60초 대기) 때문에, 사용자 요청 시점에 실시간으로 크롤링하면 재료 수만큼 최소 수 분이 걸린다. 그래서 크롤링은 미리 끝내두고, 에이전트는 결과만 즉시 조회한다. (레시피 소스인 YouTube/웹 검색은 베이킹스쿨과 무관한 도메인이라 이 크롤 딜레이 제약을 받지 않고, 매 요청마다 실시간으로 조회한다.)
